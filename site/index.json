@@ -4,10 +4,10 @@
     {
       "id": "cs2",
       "name": "Counter-Strike 2",
-      "version": 1,
+      "version": 2,
       "file": "cs2.tesa",
-      "sha256": "977b21f7a6d71904b110bdc31b10f47cc7be283e08c8a2fe58382e43f9ca23e3",
-      "library": "cs2-lib 0.1.0"
+      "sha256": "14b78f8cdaf750132f4786b681e4ec7aa5254928cffacaab33a68df07ea9047c",
+      "library": "cs2-lib 0.3.6"
     },
     {
       "id": "gta5-enhanced",
