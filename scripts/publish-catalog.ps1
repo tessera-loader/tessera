@@ -1,15 +1,20 @@
-﻿# Signs every official preset of presets\src (one folder each: preset.txt, and optionally
+﻿# Signs the official presets of presets\src (one folder each: preset.txt, and optionally
 # icon.png, README.txt) into <catalog>\<id>.tesa, then rewrites <catalog>\index.json.
+# Only the presets whose version (preset.txt) is higher than the one already in <catalog> are
+# signed again, with their library: the others keep their .tesa as it is, byte for byte. A
+# change to a preset or its library is published by raising its version.
 # A game library of libs\ (libs\<name>\mod\manifest.txt, its games = the preset's id) goes into
 # its preset as library\: the manifest and data files, the DLL built here, and dev\ (what mods
 # need to use it). Then commit site\ and push: the Pages workflow publishes it.
 #
-#   .\scripts\publish-catalog.ps1 -Key D:\keys\tessera-official.key [-Out <folder>]
+#   .\scripts\publish-catalog.ps1 -Key D:\keys\tessera-official.key [-Out <folder>] [-Only cs2,...] [-All]
 #
 # -Out: where the .tesa files and index.json go (site\ by default, the site of this repository).
+# -Only: these presets, whatever their version (the others are not touched).
+# -All: every preset again.
 # The key is the private key made by `tessera preset keygen`; it must stay out of the
 # repository, and its public key must be in presets\official-keys.txt (and tessera rebuilt).
-param([Parameter(Mandatory)] [string]$Key, [string]$Out = "")
+param([Parameter(Mandatory)] [string]$Key, [string]$Out = "", [string[]]$Only = @(), [switch]$All)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $keyPath = (Resolve-Path $Key).Path
@@ -19,21 +24,48 @@ if ($keyPath.StartsWith($root.TrimEnd('\') + '\', [StringComparison]::OrdinalIgn
 $tessera = Join-Path $root 'target\release\tessera.exe'
 if (-not (Test-Path $tessera)) { throw "$tessera introuvable : cargo build --release -p tessera" }
 
-# The libraries, built.
-$libs = @(Get-ChildItem (Join-Path $root 'libs') -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path (Join-Path $_.FullName 'mod\manifest.txt') })
-foreach ($lib in $libs) {
-    $crate = (Select-String -Path (Join-Path $lib.FullName 'Cargo.toml') -Pattern '^name\s*=\s*"(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-    cargo build --release -p $crate
-    if ($LASTEXITCODE) { throw "échec de la compilation de $crate" }
-}
 function Field($manifest, $key) {
     $line = Get-Content $manifest | Where-Object { $_ -match "^\s*$key\s*=" } | Select-Object -First 1
     if ($line) { return ($line -split '=', 2)[1].Trim() } else { return "" }
 }
+# The version of a .tesa already published (0 when there is none or it cannot be read).
+function Published($file) {
+    if (-not (Test-Path $file)) { return 0 }
+    $line = & $tessera preset verify $file | Where-Object { $_ -match '^version\s+\d+' } | Select-Object -First 1
+    if ($line -match '^version\s+(\d+)') { return [int]$Matches[1] } else { return 0 }
+}
 
 $catalog = if ($Out) { New-Item -ItemType Directory -Force $Out | Out-Null; (Resolve-Path $Out).Path } else { Join-Path $root 'site' }
-$sources = Get-ChildItem (Join-Path $root 'presets\src') -Directory
-if (-not $sources) { Write-Host "presets\src est vide : rien à signer" }
+$all_sources = @(Get-ChildItem (Join-Path $root 'presets\src') -Directory)
+foreach ($name in $Only) {
+    if (-not ($all_sources | Where-Object { $_.Name -eq $name })) { throw "-Only $name : pas de presets\src\$name" }
+}
+# The presets to sign: a higher version than the one published, or named, or all.
+$sources = @()
+foreach ($src in $all_sources) {
+    $version = [int](Field (Join-Path $src.FullName 'preset.txt') 'version')
+    $was = Published (Join-Path $catalog "$($src.Name).tesa")
+    if ($All -or $Only -contains $src.Name -or ($Only.Count -eq 0 -and $version -gt $was)) {
+        $sources += $src
+        Write-Host "$($src.Name) : version $version à signer (publiée : $(if ($was) { $was } else { 'aucune' }))"
+    } elseif ($Only.Count -eq 0 -and $version -lt $was) {
+        throw "$($src.Name) : presets\src est en version $version, plus ancienne que la $was publiée"
+    } else {
+        Write-Host "$($src.Name) : version $was gardée telle quelle"
+    }
+}
+if (-not $sources) { Write-Host "rien à signer : montez la version (preset.txt) du réglage changé, ou -Only <id>" }
+
+# The libraries of those presets, built (the others are not touched).
+$libs = @(Get-ChildItem (Join-Path $root 'libs') -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path (Join-Path $_.FullName 'mod\manifest.txt') } | Where-Object {
+    $games = (Field (Join-Path $_.FullName 'mod\manifest.txt') 'games') -split ',' | ForEach-Object { $_.Trim() }
+    @($sources | Where-Object { $games -contains $_.Name }).Count -gt 0
+})
+foreach ($lib in $libs) {
+    $crate = (Select-String -Path (Join-Path $lib.FullName 'Cargo.toml') -Pattern '^name\s*=\s*"(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+    cargo build --release -p $crate --manifest-path (Join-Path $root 'Cargo.toml')
+    if ($LASTEXITCODE) { throw "échec de la compilation de $crate" }
+}
 $stageRoot = Join-Path ([IO.Path]::GetTempPath()) ("tessera-publish-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
 try {
     foreach ($src in $sources) {

@@ -1,3 +1,29 @@
 create_interface(module, version) -> integer : CreateInterface of a game DLL ("schemasystem.dll", "SchemaSystem_001"); the object's address, 0 when none
 module(name) -> base, size : where a game DLL is loaded (0, 0 when it is not)
 console(command, ms = 1500) -> string : runs a console command, its output during ms (game started with -tools; blocking: not from a frame)
+send(command) : runs a console command at once, without waiting for its output (one connection kept open)
+watch(function) -> handle : calls the function with each line the console prints, until the handle is released
+unwatch(handle) -> bool : stops it (as releasing the handle does)
+schema(module, class, field) -> offset, type : a field as the game's schema gives it ("server.dll", "CBaseEntity", "m_iHealth")
+find(name = "", max = 64, from = 0) -> handles... : the server's live entities whose designer name ("player", "chicken") or class ("CCSPlayerPawn") is name; all when ""; from an entity index on, for the next page
+entity(handle) -> index, designer, class : what an entity is (nothing when it is gone)
+get(handle, class, field) -> values : a field of an entity, read by its schema type (a class it is, or one of its bases)
+position(handle) -> x, y, z : where an entity is (its scene node's absolute origin)
+buttons(pawn) -> bits : the buttons a player holds now (IN_JUMP 2, IN_DUCK 4, IN_FORWARD 8, IN_BACK 16, IN_USE 32, IN_MOVELEFT 512, IN_MOVERIGHT 1024, IN_SPEED 65536)
+angles(handle) -> pitch, yaw, roll : how an entity is turned (its scene node's absolute rotation)
+model(handle) -> path : the model an entity shows ("characters/models/...vmdl"; nothing when it has none)
+on_tick(function) -> handle : calls the function at each server tick (64 a second), on the game's thread, with the tick's number
+off_tick(handle) -> bool : stops it (as releasing the handle does)
+tick() -> count, hooked : ticks seen, and whether the tick is hooked (changes need it)
+set_scale(handle, scale) : the game's SetScale (0.01..100), seen by every client
+copy_model(handle, from) : the game's SetModel with the model entity from shows (a chicken's, a player's): the model is one the map has loaded
+spawn(class) -> handle : the game creates and spawns an entity of that class ("prop_dynamic"), at the map's origin; only inside an on_tick function
+teleport(handle, x?, y?, z?, pitch?, yaw?, roll?, vx?, vy?, vz?) : the game's Teleport: puts an entity there, turned and moving as given (nil keeps them); velocity alone is a push
+set_color(handle, r, g, b, a = 255) : the game's SetRenderColor
+set_bodygroup(handle, group, value) : the game's SetBodyGroupValue
+errors() -> strings : why changes made outside a tick failed, since the last call
+set_alpha(handle, alpha) : its render alpha, 0 (unseen) to 255 (CBaseModelEntity_API::SetRenderAlpha)
+stop_spin(handle) : a physics prop's spin stopped, its angular velocity zeroed (what the game's SetPhysAngularVelocity does)
+phys_velocity(handle) -> vx, vy, vz : a physics prop's velocity as the physics has it (what the game's GetPhysVelocity reads); in a tick function only
+set_spin(handle, wx, wy, wz) : a physics prop's spin set (its angular velocity, world axes, as the physics body takes it)
+phys_spin(handle) -> wx, wy, wz : a physics prop's spin as the physics has it (what the game's GetPhysAngularVelocity reads); in a tick function only

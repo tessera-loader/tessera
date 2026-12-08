@@ -5,20 +5,20 @@ Tessera loads mods into any 64-bit Windows game, Unity, Unreal, Source 2, RAGE o
 engine alike, and a game is known to it by a few lines of data, not by code written for it.
 
 [Download](https://github.com/tessera-loader/tessera/releases/latest) ·
-[Website and official presets](https://tessera-loader.github.io/tessera/) ·
+[Website and official gamesets](https://tessera-loader.github.io/tessera/) ·
 [Discord](https://discord.gg/b5K3XgPTrY): help, suggestions, bug reports, mods.
 
-> Tessera is for games you own, in single-player. Issues, presets, mods or support requests
+> Tessera is for games you own, in single-player. Issues, gamesets, mods or support requests
 > for pirated, cracked or leaked builds are closed and removed, here and on the Discord.
 >
 > Tessera is an independent project, not affiliated with or endorsed by Rockstar Games,
 > Take-Two Interactive, Valve or any other game publisher. Game names and trademarks belong to
-> their owners and are used only to say which game a preset or library is for.
+> their owners and are used only to say which game a gameset or library is for.
 
 ## Why Tessera
 
-- **Universal.** Any Windows game: a game is a profile (`profiles/*.txt`) or a signed preset
-  (`.tesa`) that says how to start it and what to watch for. No game, no build: `tessera run
+- **Universal.** Any Windows game: a game is a gameset, a few lines of data (`profiles/*.txt`,
+  or a `.tesa` file, signed when official) that say how to start it and what to watch for. No game, no build: `tessera run
   --exe Game.exe` works with nothing set up.
 - **Every way to load.** Waits for the game and loads at start, pausing it until the mods are
   in; starts the game paused and loads before its first line of code (as SKSE and Reloaded-II
@@ -28,7 +28,7 @@ engine alike, and a game is known to it by a few lines of data, not by code writ
 - **Any language.** Mods in Rust, C or C++ (DLLs), Lua 5.4, or WebAssembly (from any language
   that compiles to it). They all call the same game libraries, by the names of their functions.
 - **Game libraries.** What every mod of a game would redo (the game's natives, its frame, its
-  interfaces) is written once, in a library an official preset brings: today `gta5-lib`
+  interfaces) is written once, in a library an official gameset brings: today `gta5-lib`
   (GTA V Enhanced) and `cs2-lib` (Counter-Strike 2).
 - **Real dependency handling.** `requires`, `recommends`, `conflicts`, `breaks`, load order,
   version ranges as in Fabric, game-build gates, bundled mods; cycles and missing mods are
@@ -37,29 +37,33 @@ engine alike, and a game is known to it by a few lines of data, not by code writ
   replaces it in the running game at each save, `tessera log -f` follows the host's log; byte
   patterns live in files, so a game update needs a new file, not a new build.
 - **Safe by design.** Single-player only: refuses to load while the game's anti-cheat runs and
-  closes the game if one starts after. Official presets are signed (Ed25519) and checked at
-  every read. Crash reports name the mod suspected. A frozen game is never left behind.
-- **A desktop app.** Pick the game, turn mods on, launch; install official presets from the
-  catalog; the Atelier has Claude write a mod or a library from a description.
+  closes the game if one starts after. Official gamesets are signed (Ed25519) and checked at
+  every read; code from anything else (an unsigned gameset's library) is never installed
+  without a warning. Crash reports name the mod suspected. A frozen game is never left behind.
+- **A desktop app.** Pick the game, turn mods on, launch; install official gamesets from the
+  catalog; share mods (`.mdts`), gamesets (`.tesa`) and libraries (`.lbts`); the Atelier has
+  Claude write a mod or a library from a description.
 
 ## In this repository
 
 - `tessera.exe`: the command line (wait, pause, load, resume; list and install mods).
 - `tessera_host.dll`: loaded into the game; loads each mod and hands it the API.
 - `crates/sdk` (Rust) and `sdk/tessera.h` (C/C++): what a mod gets.
-- `examples/hello`: the smallest mod.
-- `libs/`: the game libraries official presets bring for mod makers (`gta5-lib`, `cs2-lib`),
+- `examples/hello`: the smallest mod. The app ships it, built in: it is put back at each
+  start (staying on or off as you left it) and shows a banner over the game once loaded.
+- `libs/`: the game libraries official gamesets bring for mod makers (`gta5-lib`, `cs2-lib`),
   loaded only when a mod requires one (see [docs/libraries.md](docs/libraries.md)), and the
   runtimes that come with Tessera for mods that are not DLLs (`lua-lib`, `wasm-lib`).
-- `profiles/*.txt`: the games known by name, as data (built into `tessera.exe`; more in
-  `%LOCALAPPDATA%\Tessera\profiles\`). Grand Theft Auto VI is there as planned, until its PC
-  release.
-- `site/`: the website and the official preset catalog, published on
+- `profiles/*.txt`: the gamesets preinstalled with Tessera, as data (built into `tessera.exe`;
+  your own in `%LOCALAPPDATA%\Tessera\profiles\`): GTA V Enhanced, GTA V Legacy, and Grand
+  Theft Auto VI as planned, until its PC release. One you remove in the app is listed in
+  `%LOCALAPPDATA%\Tessera\presets\removed.txt`; the catalog puts it back.
+- `site/`: the website and the official gameset catalog, published on
   https://tessera-loader.github.io/tessera/ (see [docs/presets.md](docs/presets.md)).
 - `crates/dummy-game` and `scripts/e2e.ps1`: an end-to-end test that needs no game.
 
-The desktop app (game presets, mods, launching, the Atelier) is built elsewhere; its builds,
-with `tessera.exe` and the host, are in this repository's
+The desktop app (gamesets, mods, launching, the Atelier) is built elsewhere; its builds,
+with `tessera.exe`, the host, the runtimes and `hello`, are in this repository's
 [Releases](https://github.com/tessera-loader/tessera/releases).
 
 No game's code or files are in this repository. What is known of a game's build (where its
@@ -181,11 +185,13 @@ A method that works for most games:
 
 ### Making it official
 
-A library reaches players only inside an official preset (a `.tesa` signed by Tessera), since
-it is code that runs in the game. Open a pull request with `libs/<game>/` and its preset in
-`presets/src/<preset id>/`; once reviewed, it is signed and published in the catalog by
-`scripts/publish-catalog.ps1` (see [docs/presets.md](docs/presets.md)). Until then it works
-from your own mods folder. Questions while you make one: on the
+A library reaches every player inside an official gameset (a `.tesa` signed by Tessera). Open
+a pull request with `libs/<game>/` and its gameset in `presets/src/<gameset id>/`; once
+reviewed, it is signed and published in the catalog by `scripts/publish-catalog.ps1` (see
+[docs/presets.md](docs/presets.md)). Until then it works from your own mods folder, and the
+app exports it as a `.lbts` to share by hand (official libraries are not exported). A library
+is code that runs in the game: an unsigned `.tesa` that carries one installs without it, and
+the app offers it apart, behind a warning. Questions while you make one: on the
 [Discord](https://discord.gg/b5K3XgPTrY).
 
 ## Build
@@ -198,6 +204,9 @@ cargo build --release
 
 ```powershell
 tessera install examples\hello\mod      # after copying target\release\hello.dll into it
+                                        # (the app installs hello itself, at each start)
+tessera preset import cs2.tesa          # installs a gameset; one not official only with --as-mine,
+                                        # and without its library
 tessera list
 tessera launch gta5-enhanced            # starts GTA V story mode (-nobattleye) and loads the mods
 tessera run gta5-enhanced               # or: waits, then start the game yourself

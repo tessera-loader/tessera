@@ -7,18 +7,27 @@
 //! - `module`: where a game DLL is loaded;
 //! - `console`: a console command and its output, through VConsole2 (the game started with
 //!   `-tools`), with Tessera's own client of it (`crates/core/src/vconsole.rs`, checked
-//!   against the game).
+//!   against the game);
+//! - `send` and `watch`: one console connection kept open, for mods that react as the game
+//!   goes: a command sent without waiting, each printed line handed to the mod's function.
 //!
-//! Not here, because not known for sure: a per-frame callback, the schema system's virtual
-//! functions, entity lists. They need the build's own layout, read by someone with the game.
+//! - (0.3) the game itself, in its memory: field offsets from its schema, the server's
+//!   entities, a function called at each server tick on the game's thread, and changes made
+//!   through the game's own entity API (scale, model, colour, body group). Each piece is found
+//!   from what the game names and checked before use: see `game.rs`.
 
 #[path = "../dev/cs2.rs"]
 mod cs2;
+mod game;
 #[path = "../../../crates/core/src/vconsole.rs"]
 mod vconsole;
 
 use std::ffi::{c_char, c_void, CStr};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
+
+use tessera_sdk::call::{Function, Value};
 
 use cs2::Cs2V1;
 use tessera_sdk::modkit::Mod;
@@ -36,7 +45,7 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 /// The module `name` of this process, if loaded.
-fn module_of(name: &str) -> Option<usize> {
+pub(crate) fn module_of(name: &str) -> Option<usize> {
     // SAFETY: NUL-terminated name; the handle is not counted (not freed by us).
     let h = unsafe { GetModuleHandleW(wide(name).as_ptr()) };
     (!h.is_null()).then_some(h as usize)
@@ -88,6 +97,81 @@ fn run(command: &str, window: Duration) -> Result<String, String> {
     Ok(c.output(window)?.into_iter().filter(|l| !noise(l)).collect::<Vec<_>>().join("\n"))
 }
 
+// ---- send / watch: one console connection kept open, for mods that react as the game goes ----
+
+/// The connection's sending half; its reading half is on the reader thread.
+static LINK: Mutex<Option<vconsole::Console>> = Mutex::new(None);
+/// Functions given to `watch`, each with its handle: called with each line the console prints.
+static WATCHERS: Mutex<Vec<(u64, Function)>> = Mutex::new(Vec::new());
+static NEXT_WATCH: AtomicU64 = AtomicU64::new(1);
+
+/// The sending half, connected (with a thread reading the other half) if it was not.
+fn link() -> Result<std::sync::MutexGuard<'static, Option<vconsole::Console>>, String> {
+    let mut link = LINK.lock().unwrap_or_else(|e| e.into_inner());
+    if link.is_none() {
+        let mut reader = vconsole::Console::connect(vconsole::DEFAULT_PORT)?;
+        reader.skip_history(Duration::from_secs(5))?;
+        *link = Some(reader.try_clone()?);
+        std::thread::spawn(move || read_lines(reader));
+    }
+    Ok(link)
+}
+
+/// Reads the console until the connection ends; each printed line goes to every watcher.
+fn read_lines(mut reader: vconsole::Console) {
+    loop {
+        match reader.read(Duration::from_secs(1)) {
+            Ok(Some(chunk)) => {
+                let Some(text) = chunk.printed() else { continue };
+                let watchers = WATCHERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                for line in text.lines().filter(|l| !l.is_empty()) {
+                    for (h, f) in &watchers {
+                        // One released meanwhile is not called.
+                        if WATCHERS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(x, _)| x == h) {
+                            // SAFETY: kept by its giver until released (its handle).
+                            unsafe { f.call(&[Value::Str(line.to_string())]) };
+                        }
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(_) => break,
+        }
+    }
+    // Gone (the game closed its console): the next send or watch connects again.
+    *LINK.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// Runs `command` without waiting for what it prints (watchers see it).
+fn send(command: &str) -> Result<(), String> {
+    let mut link = link()?;
+    let sent = link.as_mut().map_or(Err("no console".to_string()), |c| c.send(command));
+    if sent.is_err() {
+        *link = None;
+    }
+    sent
+}
+
+/// Calls `f` with each line the console prints, until its handle is released.
+fn watch(f: Function) -> Result<u64, String> {
+    drop(link()?);
+    let h = NEXT_WATCH.fetch_add(1, Ordering::SeqCst);
+    WATCHERS.lock().unwrap_or_else(|e| e.into_inner()).push((h, f));
+    Ok(h)
+}
+
+/// Releases a handle given by `watch` or `on_tick` (they share one numbering).
+fn release(handle: u64) -> bool {
+    unwatch(handle) || game::off_tick(handle)
+}
+
+fn unwatch(handle: u64) -> bool {
+    let mut w = WATCHERS.lock().unwrap_or_else(|e| e.into_inner());
+    let n = w.len();
+    w.retain(|(h, _)| *h != handle);
+    w.len() != n
+}
+
 unsafe extern "C" fn console(command: *const c_char, window_ms: u32, out: *mut c_char, cap: usize) -> i64 {
     if command.is_null() {
         put("no command", out, cap);
@@ -131,9 +215,122 @@ fn answer_call(a: &tessera_sdk::call::Args) -> Result<Vec<tessera_sdk::call::Val
             let ms = a.int_or(1, 1500)?.clamp(0, 60_000) as u64;
             vec![Value::Str(run(a.str(0)?, Duration::from_millis(ms))?)]
         }
+        "send" => {
+            send(a.str(0)?)?;
+            vec![]
+        }
+        "watch" => vec![Value::Handle(watch(a.function(0)?)?)],
+        "unwatch" => vec![Value::Bool(unwatch(a.handle(0)?))],
+        // ---- 0.3: the game's memory ----
+        "schema" => {
+            let f = game::field(a.str(0)?, a.str(1)?, a.str(2)?)?;
+            vec![Value::Int(i64::from(f.offset)), Value::Str(f.ty)]
+        }
+        "find" => {
+            let max = a.int_or(1, 64)?.clamp(1, tessera_sdk::call::MAX_VALUES as i64) as usize;
+            let name = if a.is_empty() || matches!(a.values.first(), Some(Value::Nil)) { "" } else { a.str(0)? };
+            // From an entity index on (2): the next page after the last index seen, plus one.
+            let from = a.int_or(2, 0)?.clamp(0, 32767) as u32;
+            game::find(name, max, from)?.into_iter().map(|e| Value::Int(i64::from(e.handle))).collect()
+        }
+        "entity" => match game::Entity::get(entity_handle(a, 0)?) {
+            Some(e) => vec![Value::Int(i64::from(e.index)), Value::Str(e.designer()), Value::Str(e.class())],
+            None => vec![],
+        },
+        "get" => {
+            let e = game::Entity::get(entity_handle(a, 0)?).ok_or("get: the entity is gone")?;
+            game::get(&e, a.str(1)?, a.str(2)?)?
+        }
+        "position" => {
+            let e = game::Entity::get(entity_handle(a, 0)?).ok_or("position: the entity is gone")?;
+            let p = e.position().ok_or("position: no scene node")?;
+            p.iter().map(|&v| Value::Float(f64::from(v))).collect()
+        }
+        "buttons" => {
+            let e = game::Entity::get(entity_handle(a, 0)?).ok_or("buttons: the entity is gone")?;
+            vec![Value::Int(game::buttons(&e)? as i64)]
+        }
+        "angles" => {
+            let e = game::Entity::get(entity_handle(a, 0)?).ok_or("angles: the entity is gone")?;
+            let p = e.angles().ok_or("angles: no scene node")?;
+            p.iter().map(|&v| Value::Float(f64::from(v))).collect()
+        }
+        "phys_spin" => game::phys_spin(entity_handle(a, 0)?)?.iter().map(|&v| Value::Float(f64::from(v))).collect(),
+        "phys_velocity" => game::phys_velocity(entity_handle(a, 0)?)?.iter().map(|&v| Value::Float(f64::from(v))).collect(),
+        "model" => match game::Entity::get(entity_handle(a, 0)?).and_then(|e| e.model()) {
+            Some(m) => vec![Value::Str(m)],
+            None => vec![],
+        },
+        "on_tick" => {
+            let h = NEXT_WATCH.fetch_add(1, Ordering::SeqCst);
+            game::on_tick(h, a.function(0)?);
+            vec![Value::Handle(h)]
+        }
+        "off_tick" => vec![Value::Bool(game::off_tick(a.handle(0)?))],
+        "tick" => vec![Value::Int(game::tick_count() as i64), Value::Bool(game::ticking())],
+        "set_scale" => {
+            let s = a.float(1)? as f32;
+            if !(0.01..=100.0).contains(&s) {
+                return Err(format!("set_scale: {s} is outside 0.01..100"));
+            }
+            game::change(entity_handle(a, 0)?, game::Change::Scale(s))?;
+            vec![]
+        }
+        "copy_model" => {
+            game::change(entity_handle(a, 0)?, game::Change::ModelFrom(entity_handle(a, 1)?))?;
+            vec![]
+        }
+        "spawn" => vec![Value::Int(i64::from(game::spawn(a.str(0)?)?))],
+        "teleport" => {
+            let v = |i: usize| -> Result<Option<[f32; 3]>, String> {
+                if matches!(a.values.get(i), None | Some(Value::Nil)) {
+                    return Ok(None);
+                }
+                let x = [a.float(i)? as f32, a.float(i + 1)? as f32, a.float(i + 2)? as f32];
+                if x.iter().any(|c| !c.is_finite() || c.abs() > 65536.0) {
+                    return Err(format!("teleport: {x:?} is not a place on a map"));
+                }
+                Ok(Some(x))
+            };
+            // Any of the three may be nil: velocity alone is a push, the entity stays where it is.
+            let (origin, angles, velocity) = (v(1)?, v(4)?, v(7)?);
+            if origin.is_none() && angles.is_none() && velocity.is_none() {
+                return Err("teleport: a place, angles or a velocity".into());
+            }
+            game::change(entity_handle(a, 0)?, game::Change::Teleport(origin, angles, velocity))?;
+            vec![]
+        }
+        "set_color" => {
+            let b = |i: usize, d: i64| a.int_or(i, d).map(|v| v.clamp(0, 255) as u8);
+            game::change(entity_handle(a, 0)?, game::Change::Color([b(1, 255)?, b(2, 255)?, b(3, 255)?, b(4, 255)?]))?;
+            vec![]
+        }
+        "set_alpha" => {
+            game::change(entity_handle(a, 0)?, game::Change::Alpha(a.int(1)?.clamp(0, 255) as u8))?;
+            vec![]
+        }
+        "stop_spin" => {
+            game::change(entity_handle(a, 0)?, game::Change::Spin([0.0; 3]))?;
+            vec![]
+        }
+        "set_spin" => {
+            let w = |i: usize| a.float(i).map(|v| v as f32);
+            game::change(entity_handle(a, 0)?, game::Change::Spin([w(1)?, w(2)?, w(3)?]))?;
+            vec![]
+        }
+        "set_bodygroup" => {
+            game::change(entity_handle(a, 0)?, game::Change::BodyGroup(a.str(1)?.to_string(), a.int(2)? as i32))?;
+            vec![]
+        }
+        "errors" => game::take_errors().into_iter().map(Value::Str).collect(),
         other => return Err(format!("cs2-lib has no function {other} (its functions: describe)")),
     })
 }
+/// An entity handle argument (the game's 32-bit handle, as `find` gives it).
+fn entity_handle(a: &tessera_sdk::call::Args, i: usize) -> Result<u32, String> {
+    u32::try_from(a.int(i)?).map_err(|_| format!("{}: argument {} is not an entity handle", a.name, i + 1))
+}
+
 fn start(m: &'static Mod) -> Result<(), String> {
     if !insecure(std::env::args()) {
         return Err("the game was not started with -insecure: VAC is on, and code in the game would get the account banned; off".into());
@@ -142,8 +339,28 @@ fn start(m: &'static Mod) -> Result<(), String> {
     if !unsafe { m.api().register_interface(cs2::NAME, &CS2_V1 as *const Cs2V1 as *const c_void) } {
         return Err(format!("{} is already registered: another copy of cs2-lib?", cs2::NAME));
     }
-    tessera_sdk::call::serve(m.api(), "cs2-lib", tessera_sdk::call::Handlers { describe: DESCRIBE_CALLS, call: answer_call, release: |_| false })?;
+    tessera_sdk::call::serve(m.api(), "cs2-lib", tessera_sdk::call::Handlers { describe: DESCRIBE_CALLS, call: answer_call, release })?;
     let seen: Vec<&str> = ["engine2.dll", "schemasystem.dll", "client.dll", "tier0.dll"].into_iter().filter(|d| module_of(d).is_some()).collect();
+    // The tick needs the server (server.dll is loaded with the first map): hooked as soon as
+    // it is there.
+    m.every(Duration::from_secs(1), |m| {
+        static TRIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if game::ticking() || TRIED.load(Ordering::Relaxed) || module_of("server.dll").is_none() {
+            return;
+        }
+        // Source2Server001 is there once server.dll has started.
+        match game::hook_tick(m) {
+            Ok(()) => {
+                TRIED.store(true, Ordering::Relaxed);
+                m.log("server tick hooked (CSource2Server::GameFrame): entity changes on");
+            }
+            Err(e) if e.contains("not found") => {}
+            Err(e) => {
+                TRIED.store(true, Ordering::Relaxed);
+                m.log(format!("server tick not hooked, entity changes off: {e}"));
+            }
+        }
+    });
     m.log(format!("cs2.v1 offered (-insecure); loaded now: {}", if seen.is_empty() { "none of engine2, schemasystem, client, tier0".into() } else { seen.join(", ") }));
     Ok(())
 }

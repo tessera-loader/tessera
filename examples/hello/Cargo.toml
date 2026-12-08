@@ -3,10 +3,11 @@ name = "hello"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "A Tessera mod that says hello: logs what the host gives it and writes hello.txt"
+description = "A Tessera mod that says hello: logs what the host gives it, writes hello.txt and shows a banner over the game"
 
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
 tessera-sdk.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Graphics_Gdi"] }

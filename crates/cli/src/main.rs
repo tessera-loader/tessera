@@ -570,6 +570,13 @@ fn start(args: &[String]) -> Result<(), String> {
     };
     let exe = PathBuf::from(before.first().filter(|a| !a.starts_with("--")).ok_or("usage: tessera start <Game.exe> [--game <id>] [--load-at <dll>!<function>] [-- <arguments>]")?);
     let exe = fs::canonicalize(&exe).map_err(|e| format!("{}: {e}", exe.display()))?;
+    // canonicalize gives `\\?\C:\...`; some games find their files from their own path and
+    // do not understand that form (Counter-Strike 2: "unable to load gameinfo.gi"). A plain
+    // drive path is kept plain.
+    let exe = match exe.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) if plain.as_bytes().get(1) == Some(&b':') => PathBuf::from(plain),
+        _ => exe,
+    };
     let name = exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let (all, _) = profiles::all(&profiles_dir());
     // A profile's gates cannot be stepped around by naming its executable.

@@ -41,6 +41,44 @@ pub fn install(from: &Path, libraries: &Path) -> Vec<String> {
     notes
 }
 
+/// The mods that come with Tessera: built beside `tessera.exe` like the runtimes, put in the
+/// mods folder at each start (their settings, and their being turned off, are kept).
+pub const MODS: [(&str, &str, &str); 1] = [("hello", include_str!("../../../examples/hello/mod/manifest.txt"), "hello.dll")];
+
+/// A mod that comes with Tessera (not shared, not deleted: it is put back at each start).
+pub fn is_built_in_mod(id: &str) -> bool {
+    MODS.iter().any(|m| m.0.eq_ignore_ascii_case(id))
+}
+
+/// Copies the mods built in `from` into `mods` (into `_<id>` when the player turned it off).
+/// What was not done, in words.
+pub fn install_mods(from: &Path, mods: &Path) -> Vec<String> {
+    let mut notes = Vec::new();
+    for (id, manifest, dll) in MODS {
+        let built = from.join(dll);
+        if !built.is_file() {
+            notes.push(format!("{id}: no {} (cargo build --release -p {id})", built.display()));
+            continue;
+        }
+        let off = mods.join(format!("_{id}"));
+        let dir = if off.is_dir() { off } else { mods.join(id) };
+        if let Err(e) = fs::create_dir_all(&dir) {
+            notes.push(format!("{id}: {}: {e}", dir.display()));
+            continue;
+        }
+        if fs::read_to_string(dir.join("manifest.txt")).ok().as_deref() != Some(manifest) {
+            if let Err(e) = fs::write(dir.join("manifest.txt"), manifest) {
+                notes.push(format!("{id}: manifest.txt: {e}"));
+            }
+        }
+        let same = fs::metadata(&built).ok().zip(fs::metadata(dir.join(dll)).ok()).is_some_and(|(a, b)| a.len() == b.len() && a.modified().ok() <= b.modified().ok());
+        if !same && fs::copy(&built, dir.join(dll)).is_err() && !dir.join(dll).is_file() {
+            notes.push(format!("{id}: {dll} could not be copied"));
+        }
+    }
+    notes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -60,6 +98,23 @@ mod tests {
         for (ext, lib) in tessera_sdk::runtime::RUNTIMES {
             assert!(RUNTIMES.iter().any(|r| r.0 == *lib), "{ext}");
         }
+        let _ = fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn built_in_mods_are_put_back_and_stay_off() {
+        let t = std::env::temp_dir().join(format!("tessera-bm-{}", std::process::id()));
+        let (from, mods) = (t.join("bin"), t.join("mods"));
+        fs::create_dir_all(&from).unwrap();
+        fs::write(from.join("hello.dll"), b"MZ hello").unwrap();
+        assert!(install_mods(&from, &mods).is_empty());
+        assert_eq!(fs::read(mods.join("hello").join("hello.dll")).unwrap(), b"MZ hello");
+        // Turned off by the player, settings kept: it stays so.
+        fs::write(mods.join("hello").join("settings.txt"), "every = 5\n").unwrap();
+        fs::rename(mods.join("hello"), mods.join("_hello")).unwrap();
+        install_mods(&from, &mods);
+        assert!(!mods.join("hello").exists() && mods.join("_hello").join("settings.txt").is_file());
+        assert!(is_built_in_mod("Hello") && !is_built_in_mod("traffic"));
         let _ = fs::remove_dir_all(&t);
     }
 }

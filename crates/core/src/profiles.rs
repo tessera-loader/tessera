@@ -153,11 +153,68 @@ pub fn all(user_dir: &Path) -> (Vec<Profile>, Vec<String>) {
     all_from(user_dir, &user_dir.with_file_name("presets"), &crate::preset::official_keys())
 }
 
+/// The preinstalled profiles the player removed: their ids, one a line, in `presets\removed.txt`.
+const REMOVED: &str = "removed.txt";
+
+fn removed(presets_dir: &Path) -> Vec<String> {
+    fs::read_to_string(presets_dir.join(REMOVED)).unwrap_or_default().lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty() && !l.starts_with('#')).collect()
+}
+
+fn write_removed(presets_dir: &Path, ids: &[String]) -> Result<(), String> {
+    fs::create_dir_all(presets_dir).map_err(|e| format!("{} : {e}", presets_dir.display()))?;
+    let mut text = String::from("# Gamesets préinstallés retirés par le joueur (le catalogue les remet).\r\n");
+    for id in ids {
+        text.push_str(id);
+        text.push_str("\r\n");
+    }
+    fs::write(presets_dir.join(REMOVED), text).map_err(|e| format!("{} : {e}", presets_dir.join(REMOVED).display()))
+}
+
+/// The ids of the preinstalled profiles (removed or not).
+pub fn built_in_ids() -> Vec<String> {
+    BUILT_IN.iter().filter_map(|t| Profile::parse(t, true).ok()).map(|p| p.id).collect()
+}
+
+/// The preinstalled profiles the player removed, to offer putting them back.
+pub fn removed_built_ins(presets_dir: &Path) -> Vec<Profile> {
+    let gone = removed(presets_dir);
+    BUILT_IN.iter().filter_map(|t| Profile::parse(t, true).ok()).filter(|p| gone.iter().any(|g| g.eq_ignore_ascii_case(&p.id))).collect()
+}
+
+/// Takes a preinstalled profile out of the list (it stays in the app: [`put_back_built_in`]).
+pub fn remove_built_in(presets_dir: &Path, id: &str) -> Result<(), String> {
+    if !built_in_ids().iter().any(|b| b.eq_ignore_ascii_case(id)) {
+        return Err(format!("{id} n'est pas un gameset préinstallé"));
+    }
+    let mut ids = removed(presets_dir);
+    if !ids.iter().any(|r| r.eq_ignore_ascii_case(id)) {
+        ids.push(id.to_string());
+    }
+    write_removed(presets_dir, &ids)
+}
+
+/// Puts a removed preinstalled profile back in the list. True when it had been removed.
+pub fn put_back_built_in(presets_dir: &Path, id: &str) -> Result<bool, String> {
+    let ids = removed(presets_dir);
+    let kept: Vec<String> = ids.iter().filter(|r| !r.eq_ignore_ascii_case(id)).cloned().collect();
+    if kept.len() == ids.len() {
+        return Ok(false);
+    }
+    write_removed(presets_dir, &kept).map(|()| true)
+}
+
 pub fn all_from(user_dir: &Path, presets_dir: &Path, keys: &[ed25519_dalek::VerifyingKey]) -> (Vec<Profile>, Vec<String>) {
-    let mut out: Vec<Profile> = BUILT_IN.iter().map(|t| Profile::parse(t, true).expect("built-in profile")).collect();
+    let gone = removed(presets_dir);
+    let mut out: Vec<Profile> = BUILT_IN
+        .iter()
+        .map(|t| Profile::parse(t, true).expect("built-in profile"))
+        .filter(|p| !gone.iter().any(|g| g.eq_ignore_ascii_case(&p.id)))
+        .collect();
+    // A removed preinstalled id stays taken: neither a .tesa nor the player's own may use it.
+    let taken = built_in_ids();
     let mut warnings = Vec::new();
     let mut add = |out: &mut Vec<Profile>, f: &Path, parsed: Result<Profile, String>| match parsed {
-        Ok(p) if out.iter().any(|o| o.id.eq_ignore_ascii_case(&p.id)) => {
+        Ok(p) if out.iter().any(|o| o.id.eq_ignore_ascii_case(&p.id)) || taken.iter().any(|t| t.eq_ignore_ascii_case(&p.id)) => {
             warnings.push(format!("{}: id {} is already a profile; ignored", f.display(), p.id))
         }
         Ok(p) => out.push(p),
@@ -191,6 +248,27 @@ fn files_with(dir: &Path, ext: &str) -> Vec<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_preinstalled_profile_can_be_removed_and_put_back() {
+        let base = std::env::temp_dir().join(format!("tessera-removed-{}", std::process::id()));
+        let (mine, presets) = (base.join("profiles"), base.join("presets"));
+        let keys = crate::preset::official_keys();
+        assert!(all_from(&mine, &presets, &keys).0.iter().any(|p| p.id == "gta5-enhanced"));
+        remove_built_in(&presets, "gta5-enhanced").unwrap();
+        let (now, _) = all_from(&mine, &presets, &keys);
+        assert!(!now.iter().any(|p| p.id == "gta5-enhanced") && now.iter().any(|p| p.id == "gta5"));
+        // Its id stays taken: the player's own may not use it.
+        fs::create_dir_all(&mine).unwrap();
+        fs::write(mine.join("x.txt"), "id = gta5-enhanced\nexe = x.exe").unwrap();
+        assert!(!all_from(&mine, &presets, &keys).0.iter().any(|p| p.id == "gta5-enhanced"));
+        assert_eq!(removed_built_ins(&presets).iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["gta5-enhanced"]);
+        assert!(put_back_built_in(&presets, "gta5-enhanced").unwrap());
+        assert!(!put_back_built_in(&presets, "gta5-enhanced").unwrap());
+        assert!(all_from(&mine, &presets, &keys).0.iter().any(|p| p.id == "gta5-enhanced" && p.built_in));
+        assert!(remove_built_in(&presets, "cs2").is_err());
+        let _ = fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn built_in_profiles() {

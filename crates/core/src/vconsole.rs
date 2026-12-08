@@ -76,6 +76,11 @@ impl Console {
         Ok(Self { stream })
     }
 
+    /// A second handle on the same connection (one thread reads, another sends).
+    pub fn try_clone(&self) -> Result<Self, String> {
+        Ok(Self { stream: self.stream.try_clone().map_err(|e| format!("console: {e}"))? })
+    }
+
     pub fn send(&mut self, command: &str) -> Result<(), String> {
         self.stream.write_all(&command_packet(command)?).map_err(|e| format!("console: {e}"))
     }

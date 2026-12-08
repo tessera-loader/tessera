@@ -145,7 +145,7 @@ dependencies = [
 
 [[package]]
 name = "cs2-lib"
-version = "0.1.0"
+version = "0.3.6"
 dependencies = [
  "tessera-sdk",
  "windows-sys 0.59.0",
@@ -343,6 +343,7 @@ name = "hello"
 version = "0.1.0"
 dependencies = [
  "tessera-sdk",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

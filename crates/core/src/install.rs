@@ -19,6 +19,9 @@ pub enum Installed {
     /// An official preset for a game built into Tessera: the built-in profile stays as it is,
     /// only the library the preset brings is installed.
     Library { game: String, library: preset::Library },
+    /// An official preset for a preinstalled game the player had removed, bringing no library:
+    /// the preinstalled profile is back in the list.
+    PutBack { game: String },
     /// Not official: saved as the user's own profile.
     Mine { id: String, path: PathBuf, verdict: Verdict },
 }
@@ -45,13 +48,18 @@ pub fn install(
         return Err(format!("id {:?} : seulement lettres, chiffres, - et _ (64 au plus)", p.id));
     }
     let same = existing.iter().find(|e| e.id.eq_ignore_ascii_case(&p.id));
-    if let Some(e) = same.filter(|e| e.built_in) {
+    // A preinstalled gameset (even one the player removed: its official .tesa puts it back).
+    if let Some(id) = crate::profiles::built_in_ids().into_iter().find(|b| b.eq_ignore_ascii_case(&p.id)) {
         if p.verdict == Verdict::Official {
-            if let Some(library) = p.install_library(libraries_dir)? {
-                return Ok(Installed::Library { game: e.id.clone(), library });
-            }
+            let library = p.install_library(libraries_dir)?;
+            let back = crate::profiles::put_back_built_in(presets_dir, &id)?;
+            return match library {
+                Some(library) => Ok(Installed::Library { game: id, library }),
+                None if back => Ok(Installed::PutBack { game: id }),
+                None => Err(format!("{id} est un gameset préinstallé avec Tessera : il est déjà là")),
+            };
         }
-        return Err(format!("{} est un réglage de jeu intégré à Tessera : un fichier ne peut pas le remplacer", e.id));
+        return Err(format!("{id} est un gameset préinstallé avec Tessera : un fichier ne peut pas le remplacer"));
     }
     match &p.verdict {
         Verdict::Official => {
@@ -72,17 +80,15 @@ pub fn install(
             Ok(Installed::Official { id: p.id, version: p.version, path, replaced, library })
         }
         verdict if !as_mine => Err(match verdict {
-            Verdict::Forged(why) => format!("faux réglage de jeu officiel, refusé : {why}"),
-            _ => "réglage de jeu non signé : il ne peut être importé que comme réglage à vous".to_string(),
+            Verdict::Forged(why) => format!("faux gameset officiel, refusé : {why}"),
+            _ => "gameset non signé : il ne peut être importé que comme gameset à vous".to_string(),
         }),
         verdict => {
             if let Some(e) = same {
-                return Err(format!("l'id {} est déjà pris ({})", e.id, if e.official { "réglage de jeu officiel" } else { "un de vos réglages de jeu" }));
+                return Err(format!("l'id {} est déjà pris ({})", e.id, if e.official { "gameset officiel" } else { "un de vos gamesets" }));
             }
-            // The library is code: never from a preset that is not official.
-            if let Ok(Some(lib)) = p.library() {
-                return Err(format!("ce preset non officiel apporte une librairie ({}) : du code, qui n'est installé que d'un preset officiel", lib.id));
-            }
+            // The library is code: it is never installed with a gameset that is not official (only
+            // preset.txt is kept). The app offers it on its own, behind a warning.
             let mut text = format!("# Importé d'un fichier .tesa non officiel ({verdict:?}).\n");
             text.push_str(&p.text());
             Profile::parse(&text, false)?;
@@ -121,7 +127,7 @@ mod tests {
         assert!(install(&v1, &keys, &now, &presets, &mine, &libs, false).unwrap_err().contains("plus récente"));
         // A forged "official" preset is refused, and as the user's own it may not take an official id.
         let forged = pack("id = cs\nversion = 9\nexe = cs.exe", Some(&preset::new_key()));
-        assert!(install(&forged, &keys, &now, &presets, &mine, &libs, false).unwrap_err().contains("faux réglage"));
+        assert!(install(&forged, &keys, &now, &presets, &mine, &libs, false).unwrap_err().contains("faux gameset"));
         assert!(install(&forged, &keys, &now, &presets, &mine, &libs, true).unwrap_err().contains("déjà pris"));
         // Unsigned: only as the user's own, under a free id.
         let unsigned = pack("id = mygame\nexe = my.exe", None);
@@ -129,7 +135,7 @@ mod tests {
         assert!(matches!(install(&unsigned, &keys, &now, &presets, &mine, &libs, true).unwrap(), Installed::Mine { .. }));
         // Nothing replaces a built-in profile.
         let gta = pack("id = gta5\nversion = 5\nexe = GTA5.exe", Some(&key));
-        assert!(install(&gta, &keys, &now, &presets, &mine, &libs, false).unwrap_err().contains("intégré"));
+        assert!(install(&gta, &keys, &now, &presets, &mine, &libs, false).unwrap_err().contains("préinstallé"));
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -160,7 +166,9 @@ mod tests {
         let mut f = files("gamex");
         f.insert("preset.txt".into(), b"id = gamex\nexe = g.exe".to_vec());
         let unsigned = preset::write(&f, None).unwrap();
-        assert!(install(&unsigned, &keys, &[], &presets, &mine, &libs, true).unwrap_err().contains("librairie"));
+        // As the user's own: the gameset is imported, its library is not installed.
+        assert!(matches!(install(&unsigned, &keys, &[], &presets, &mine, &libs, true).unwrap(), Installed::Mine { .. }));
+        assert!(fs::read_to_string(mine.join("gamex.txt")).unwrap().contains("exe = g.exe"));
         // Names that could leave the folder, or files that are not data, are refused.
         for bad in ["library/../x.txt", "library/a/b/c/d/e.txt", "library/run.exe", "library/x", "other/x.txt"] {
             let mut f = files("gamex");

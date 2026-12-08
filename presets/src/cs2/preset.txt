@@ -1,6 +1,6 @@
 # Official preset: Counter-Strike 2, single player and -insecure only (VAC off, no official
 # servers). Brings cs2-lib, the library for mod makers, loaded only when a mod requires it.
-version = 1
+version = 2
 id = cs2
 name = Counter-Strike 2
 status = supported

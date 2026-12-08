@@ -2,7 +2,7 @@
 # Loaded only when a mod has `requires = cs2-lib`, and only into a game started with -insecure.
 id = cs2-lib
 name = Counter-Strike 2 library
-version = 0.1.0
+version = 0.3.6
 kind = backend
 games = cs2
 entry = cs2_lib.dll

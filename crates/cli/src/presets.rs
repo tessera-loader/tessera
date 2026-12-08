@@ -117,6 +117,7 @@ fn import(file: &Path, as_mine: bool) -> Result<(), String> {
             }
         }
         install::Installed::Mine { id, path, .. } => println!("imported as your own preset {id}: {}", path.display()),
+        install::Installed::PutBack { game } => println!("{game} is preinstalled with Tessera: back in the list"),
         install::Installed::Library { game, library } => println!(
             "{game} is built into Tessera and stays as it is; its library {} {} installed in {}: loaded when a mod requires it",
             library.id,

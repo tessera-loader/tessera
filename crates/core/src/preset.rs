@@ -206,7 +206,7 @@ impl Preset {
     pub fn install_library(&self, libraries: &std::path::Path) -> Result<Option<Library>, String> {
         let Some(lib) = self.library()? else { return Ok(None) };
         if self.verdict != Verdict::Official {
-            return Err(format!("la librairie {} d'un preset non officiel n'est pas installée : c'est du code", lib.id));
+            return Err(format!("la librairie {} d'un gameset non officiel n'est pas installée avec lui : c'est du code", lib.id));
         }
         let dir = libraries.join(&lib.id);
         if dir.exists() {
