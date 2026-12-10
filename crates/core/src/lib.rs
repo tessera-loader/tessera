@@ -4,6 +4,7 @@
 pub mod catalog;
 pub mod install;
 pub mod libraries;
+pub mod locate;
 pub mod paths;
 pub mod preset;
 pub mod process;

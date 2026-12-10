@@ -32,12 +32,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
     let p = all.into_iter().find(|p| p.id.eq_ignore_ascii_case(name)).ok_or_else(|| format!("no profile {name} (tessera profiles)"))?;
     let dir = match args.iter().position(|a| a == "--dir").and_then(|i| args.get(i + 1)) {
         Some(d) => PathBuf::from(d),
-        None => p
-            .install_dirs
-            .iter()
-            .map(PathBuf::from)
-            .find(|d| d.join(&p.exe).exists())
-            .ok_or_else(|| format!("{} not found in the usual places: give the game's folder with --dir", p.exe))?,
+        None => tessera_core::locate::find(&p, &p.exe).ok_or_else(|| format!("{} not found (its usual folders, Steam, Epic, Rockstar, Xbox and the drives' game folders): give the game's folder with --dir", p.exe))?,
     };
     if !dir.join(&p.exe).exists() {
         return Err(format!("{} is not in {}", p.exe, dir.display()));

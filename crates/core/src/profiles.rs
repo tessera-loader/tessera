@@ -28,7 +28,8 @@ pub struct Profile {
     /// Anti-cheat processes: while one runs, nothing is injected, and the host closes the
     /// game if one starts after.
     pub blockers: Vec<String>,
-    /// Where the game is usually installed, for `tessera launch` (else `--dir`).
+    /// Where the game is usually installed: looked at first, then the launchers' folders
+    /// ([`crate::locate`]); `--dir` overrides both.
     pub install_dirs: Vec<String>,
     /// What starts the game there, and its arguments (the publisher's own single-player switch).
     pub starter: String,

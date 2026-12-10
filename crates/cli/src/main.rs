@@ -552,12 +552,7 @@ pub(crate) fn session_text(game: &str, blockers: &[String], load_at: &str) -> St
 fn install_dir_of_exe(p: &Profile, dir: Option<&str>) -> Result<PathBuf, String> {
     match dir {
         Some(d) => Ok(PathBuf::from(d)),
-        None => p
-            .install_dirs
-            .iter()
-            .map(PathBuf::from)
-            .find(|d| d.join(&p.exe).exists())
-            .ok_or_else(|| format!("{} not found in the usual places: give the install folder with --dir", p.exe)),
+        None => tessera_core::locate::find(p, &p.exe).ok_or_else(|| format!("{} not found (its usual folders, Steam, Epic, Rockstar, Xbox and the drives' game folders): give the install folder with --dir", p.exe)),
     }
 }
 
@@ -622,16 +617,11 @@ fn start_paused(exe: &Path, args: &[String], blockers: &[String], profile: Optio
     Ok(())
 }
 
-/// The profile's install folder: `--dir`, or the first usual place that has its starter.
+/// The profile's install folder: `--dir`, or wherever a launcher put it (its starter there).
 fn install_dir(p: &Profile, dir: Option<&str>) -> Result<PathBuf, String> {
     match dir {
         Some(d) => Ok(PathBuf::from(d)),
-        None => p
-            .install_dirs
-            .iter()
-            .map(PathBuf::from)
-            .find(|d| d.join(&p.starter).exists())
-            .ok_or_else(|| format!("{} not found in the usual places: give the install folder with --dir", p.starter)),
+        None => tessera_core::locate::find(p, &p.starter).ok_or_else(|| format!("{} not found (its usual folders, Steam, Epic, Rockstar, Xbox and the drives' game folders): give the install folder with --dir", p.starter)),
     }
 }
 
