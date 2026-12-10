@@ -5,6 +5,7 @@
 //! game's executable, or its starter), itself or under `Content\` (Xbox app).
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -19,18 +20,26 @@ pub fn find(p: &Profile, file: &str) -> Option<PathBuf> {
     own.chain(launcher_folders()).flat_map(|d| [d.join("Content"), d]).find(|d| d.join(file).is_file())
 }
 
-/// Every folder a launcher may have installed a game in. Read again after a few seconds at
-/// most, so a game installed while Tessera runs is found, without reading it all every frame.
+static CACHE: Mutex<Option<(Instant, Vec<PathBuf>)>> = Mutex::new(None);
+static REFRESHING: AtomicBool = AtomicBool::new(false);
+
+/// Every folder a launcher may have installed a game in. Read once (some tens of ms), then
+/// given at once from memory: when it is older than a few seconds, a thread reads it again,
+/// so a game installed while Tessera runs is found and a window drawing frames never waits.
 pub fn launcher_folders() -> Vec<PathBuf> {
-    static CACHE: Mutex<Option<(Instant, Vec<PathBuf>)>> = Mutex::new(None);
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((when, dirs)) = cache.as_ref() {
-        if when.elapsed() < Duration::from_secs(10) {
-            return dirs.clone();
-        }
+    let cached = CACHE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let Some((when, dirs)) = cached else {
+        let dirs = read_launchers();
+        *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), dirs.clone()));
+        return dirs;
+    };
+    if when.elapsed() > Duration::from_secs(10) && !REFRESHING.swap(true, Ordering::AcqRel) {
+        std::thread::spawn(|| {
+            let dirs = read_launchers();
+            *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), dirs));
+            REFRESHING.store(false, Ordering::Release);
+        });
     }
-    let dirs = read_launchers();
-    *cache = Some((Instant::now(), dirs.clone()));
     dirs
 }
 
